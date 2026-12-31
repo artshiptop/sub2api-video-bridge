@@ -119,6 +119,7 @@ func TestBridge(t *testing.T) {
 	ctx := context.Background()
 	var app *App
 	var adjustments atomic.Int32
+	var historyOffline atomic.Bool
 	// 两种故障分别模拟已执行但丢应答、没有执行且无法判明。
 	var lost, offline atomic.Bool
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +135,10 @@ func TestBridge(t *testing.T) {
 		var uid int64
 		fmt.Sscanf(r.URL.Path, "/api/v1/admin/users/%d/", &uid)
 		if r.Method == "GET" {
+			if historyOffline.Load() || r.Header.Get("x-api-key") == "unreadable" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			var items json.RawMessage
 			if e := app.db.QueryRow(ctx, `SELECT coalesce(json_agg(json_build_object('used_by',$1::bigint,'notes',ref,'type','admin_balance','status','used','value',amount)),'[]') FROM history`, uid).Scan(&items); e != nil {
 				t.Error(e)
@@ -274,7 +279,21 @@ func TestBridge(t *testing.T) {
 	expect(200, "POST", config, manager, first)
 	expect(409, "POST", config, manager, first)
 	expect(200, "POST", syncPath, manager, "{}")
+	// 原站流水不可读时不能开单，也不能用无效新密钥覆盖正在使用的密钥。
+	historyOffline.Store(true)
+	expect(502, "POST", config, manager, settings(true, "", ""))
+	assertSQL("NOT enabled FROM settings")
+	historyOffline.Store(false)
 	expect(200, "POST", config, manager, settings(true, "", ""))
+	expect(502, "POST", config, manager, settings(true, "", "unreadable"))
+	assertSQL("enabled FROM settings")
+	historyOffline.Store(true)
+	expect(200, "POST", config, manager, settings(false, "", ""))
+	historyOffline.Store(false)
+	expect(200, "POST", config, manager, settings(true, "", ""))
+	if adjustments.Load() != 0 {
+		t.Fatal("接单前的兼容性检查不应触发调账")
+	}
 	if expect(200, "GET", config, manager, "")["sellable_count"] != float64(3) {
 		t.Fatal("可售档位错误")
 	}

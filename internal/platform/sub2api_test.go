@@ -41,6 +41,34 @@ func TestLostResponseStopsAfterOneAdjustment(t *testing.T) {
 		t.Fatalf("未知结果或重复扣款，次数 %d", calls.Load())
 	}
 }
+func TestCheckBalanceHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		ok         bool
+	}{
+		{"空流水", `{"code":0,"data":{"items":[],"pages":1}}`, true},
+		{"未授权", `{"code":403,"data":{"items":[],"pages":1}}`, false},
+		{"不兼容的分页", `{"code":0,"data":{"items":[]}}`, false},
+		{"缺少流水", `{"code":0,"data":{"pages":1}}`, false},
+		{"错误格式", `{"code":0,"data":{"items":{},"pages":1}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/users/12/balance-history" ||
+					r.URL.Query().Get("type") != "admin_balance" || r.URL.Query().Get("page_size") != "1" ||
+					r.URL.Query().Get("page") != "1" || r.Header.Get("x-api-key") != "test" {
+					t.Error("应使用管理密钥只读查询当前管理员的一条流水")
+				}
+				io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			if err := (Sub2API{srv.URL}).CheckBalanceHistory(t.Context(), "test", 12); (err == nil) != tc.ok {
+				t.Fatal("原站余额流水兼容性误判")
+			}
+		})
+	}
+}
+
 func TestVerifyLedger(t *testing.T) {
 	var pages atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -8,7 +8,7 @@ One Artship account lets you offer video models such as Seedance and Kling under
 
 [**Sign up at artship.top**](https://artship.top/register) · [Get an API token](https://artship.top/keys) · [Compare models and prices](https://artship.top/pricing) · [Read the Artship API docs](https://artship.top/docs/)
 
-> **Compatibility**  The installer currently accepts only stock Sub2API **v0.2.32**. Sub2API and PostgreSQL must run on the same Docker host. Test charges, refunds, and video downloads on a staging site first. Enabling orders opens access to every active user.
+> **Compatibility**  We recommend stock Sub2API **v0.2.19 or later**. That release introduced scoped admin keys. The installer checks the features your site provides, so you can also run the preview on other versions and forks. Sub2API and PostgreSQL must run on the same Docker host. Enabling orders opens access to every active user.
 
 [Install](#install) · [Set prices](#pricing) · [Generate a video](#first-video) · [Troubleshooting](#faq) · [Upgrade or uninstall](#maintenance)
 
@@ -24,7 +24,7 @@ Replace `https://api.example.com` with your Sub2API origin throughout this guide
 
 ### 1. Check the host and back up your database
 
-- On the Sub2API host, you’ll need Git, Bash, Docker, OpenSSL, curl, and access to the local Docker socket. The installer builds from source by default, so the host must be able to download dependencies.
+- On the Sub2API host, you’ll need Git, Bash, Docker, OpenSSL, curl, jq, and access to the local Docker socket. The Sub2API container also needs curl. The installer builds from source by default, so the host must be able to download dependencies.
 - Sub2API and PostgreSQL 14+ must share a trusted, user-defined Docker network. PostgreSQL must listen on port `5432` inside the container and allow a local superuser connection over its Unix socket. The installer doesn’t support externally hosted databases.
 - Check that HTTPS works, the `/video/` path and host port `18090` are free, and the bridge can reach Artship. Back up your Sub2API database. Use a separate checkout for each site.
 
@@ -47,7 +47,11 @@ cd sub2api-video-bridge
 ./install.sh install --url https://api.example.com/video --preview
 ```
 
-The preview is read-only. Check the **Sub2API container, database, network, and public URL** in the output. If they match your site, run the commands below. The installer prompts in Chinese. Type `yes` to confirm that the path is free, then `yes` again to install.
+The read-only preview checks the user and balance columns, the schema for scoped admin keys, and the custom menu field in the public settings API. **A version warning alone won’t block installation.** If a required feature is missing, check that Sub2API finished its database migrations or upgrade to a version that provides the feature.
+
+Stock Sub2API **v0.2.19, v0.2.32, and v0.2.34** passed isolated bridge installation, upgrade, and removal tests. We also verified wallet debits and refunds on **v0.2.32**. Test login, debits, refunds, and video downloads on your staging site before going live.
+
+Check the **Sub2API container, database, network, and public URL** in the output. If they match your site, run the commands below. The installer prompts in Chinese. Type `yes` to confirm that the path is free, then `yes` again to install.
 
 ```bash
 ./install.sh install --url https://api.example.com/video
@@ -103,6 +107,8 @@ If you’re new to Artship, [create an account](https://artship.top/register) an
 | Each user | Video Center → **视频 Key** → **创建视频 Key** | Calls your site’s video API. Users can copy the key again until they revoke it |
 
 Under **Finance**, grant only **Read all user balances and transaction history** (`users.balance.read`) and **Add or subtract any user balance** (`users.balance.write`). Save the admin key when it appears. Avoid the legacy full-access admin API key. Keep both operator keys private.
+
+When you enable orders or replace the admin key while orders are enabled, the bridge uses that key to read the signed-in admin’s own balance history. If the check fails, your previous settings stay in effect. You can still pause orders. This check leaves balances unchanged. Verify write access with a debit and refund on staging.
 
 ### Check the price before enabling orders
 
@@ -270,7 +276,7 @@ docker build -t video-bridge:local .
 ./deploy/test-install.sh video-bridge:local --internal
 ```
 
-Integration tests use a temporary PostgreSQL database and simulated services. Installer tests use a compatible test table and the stock Sub2API binary for version detection. Browser tests cover media errors by default. For playback, run `cd web && npm run test:browser -- --mp4 /path/to/sample.mp4`. For a read-only check of the public Artship catalog, run `go test ./internal/artship -v -run TestPublicPricing -public-pricing` from the project root.
+Integration tests use a temporary PostgreSQL database and simulated services. Installer tests start isolated Sub2API, PostgreSQL, and Redis containers. Add `--sub2api=0.2.34` after the bridge image name to select a Sub2API release. Browser tests cover media errors by default. For playback, run `cd web && npm run test:browser -- --mp4 /path/to/sample.mp4`. For a read-only check of the public Artship catalog, run `go test ./internal/artship -v -run TestPublicPricing -public-pricing` from the project root.
 
 Artship is the only maintained provider. To add another, implement the [Provider interface](internal/contract/provider.go) using the [Artship adapter](internal/artship) as a reference. Replace the constructor in [main.go](main.go) and rebuild. Reuse the [order and wallet logic](internal/core) and [Sub2API client](internal/platform). Adapters run in the same process, so review media URLs, redirects, and credential handling before release. Update the provider labels in the UI too.
 

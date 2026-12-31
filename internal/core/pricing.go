@@ -88,6 +88,32 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, u actor) error {
 	if decode(r, &in) != nil || !positive(in.Purchase) || !positive(in.Sale) || len(in.Art) > 1024 || len(in.Admin) > 1024 || strings.ContainsAny(in.Art+in.Admin, " \r\n\t") {
 		return invalid
 	}
+	// 在加锁前检查，避免原站网络延迟阻塞下单。事务内再核对版本，防止检查期间密钥被替换。
+	// 暂停、排障和保存未启用的配置不依赖原站管理接口可用性。
+	if in.Enabled {
+		current, err := a.config(ctx, a.db, "")
+		if err != nil {
+			return err
+		}
+		if in.Revision == nil || *in.Revision != current.Revision {
+			return stale
+		}
+		if !in.Safe || !current.fresh() || in.Art != "" {
+			return fail(409, "请先确认返佣风险并同步价格，再开启接单")
+		}
+		if !current.Enabled || in.Admin != "" {
+			key := in.Admin
+			if key == "" {
+				key, err = a.open("admin", current.admin)
+				if err != nil {
+					return err
+				}
+			}
+			if err = a.site.CheckBalanceHistory(ctx, key, u.UID); err != nil {
+				return fail(502, "未保存设置：无法读取原站余额流水，请检查管理密钥、users.balance.read 权限及原站接口")
+			}
+		}
+	}
 	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
 		s, e := a.config(ctx, tx, "FOR UPDATE")
 		if e != nil {

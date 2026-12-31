@@ -8,7 +8,7 @@
 
 [**注册 artship.top**](https://artship.top/register) · [创建 API 令牌](https://artship.top/keys) · [查看模型和价格](https://artship.top/pricing) · [阅读 Artship API 文档](https://artship.top/docs/)
 
-> **适用范围**　当前安装器仅接受原版 Sub2API **v0.2.32**，要求原站和 PostgreSQL 都跑在同一台 Docker 主机上。建议先在测试站跑通扣款、退款和取片。接单开关对全站生效。
+> **适用范围**　建议使用原版 Sub2API **v0.2.19 或更高版本**，从这一版起可以给管理密钥单独授权。安装器按实际功能检查，其他版本和二开版也可以先跑预检。原站和 PostgreSQL 须运行在同一台 Docker 主机上。接单开关对全站生效。
 
 [安装到现有站点](#install) · [配置价格和接单](#pricing) · [生成第一条视频](#first-video) · [常见问题](#faq) · [升级与卸载](#maintenance)
 
@@ -24,7 +24,7 @@
 
 ### 1. 检查环境，备份数据库
 
-- 在原站主机上准备 Git、Bash、Docker、OpenSSL 和 curl。当前账号需要能操作本机 Docker。脚本默认从源码构建镜像，主机需要能下载构建依赖。
+- 在原站主机上准备 Git、Bash、Docker、OpenSSL、curl 和 jq。原站容器内也需要 curl。当前账号需要能操作本机 Docker。脚本默认从源码构建镜像，主机需要能下载构建依赖。
 - 原站和 PostgreSQL 14+ 容器必须共享一个可信的自定义 Docker 网络。数据库容器内端口为 `5432`，安装器需要通过容器内的本地套接字以数据库超级用户登录。暂不支持外部托管数据库。
 - 确认 HTTPS 已可用，`/video/` 和宿主机端口 `18090` 未被占用，Bridge 可以访问 Artship。先备份原站数据库，每个站点保留一份独立的项目目录。
 
@@ -36,7 +36,11 @@ cd sub2api-video-bridge
 ./install.sh install --url https://api.example.com/video --preview
 ```
 
-预检只读取现有配置。核对输出中的**原站容器、数据库、网络和对外地址**。同一台机器有多个站点时，按提示选对容器，或用[安装参数](deploy/README.md#部署)明确指定。确认无误后运行下面两条命令，按提示输入 `yes`。
+预检只读检查用户和余额字段、分权限管理密钥的表结构，以及公开设置接口里的自定义菜单。**看到版本提示仍可继续**。如果提示缺少必要功能，请先检查原站是否完成数据库迁移，或升级到支持该功能的版本。
+
+原版 **v0.2.19、v0.2.32、v0.2.34** 已通过隔离环境的安装、升级和卸载测试。其中 **v0.2.32** 还实测过原站钱包扣款和退款。正式开放前，请在自己的测试站验证登录、扣款、退款和取片。
+
+核对输出中的**原站容器、数据库、网络和对外地址**。同一台机器有多个站点时，按提示选对容器，或用[安装参数](deploy/README.md#部署)明确指定。确认无误后运行下面两条命令，按提示输入 `yes`。
 
 ```bash
 ./install.sh install --url https://api.example.com/video
@@ -92,6 +96,8 @@ curl -fsS https://api.example.com/video/healthz
 | 每位用户 | 视频中心 → 视频 Key → 创建视频 Key | 调用你站点的视频 API。用户可以随时回来复制，撤销后失效 |
 
 在 Sub2API 创建管理密钥时，只勾选「财务」下的 **读取全站用户余额及流水**（`users.balance.read`）和 **增减任意用户余额**（`users.balance.write`）。保存好首次显示的密钥。不要使用旧版全权管理员 API Key，也不要把站长的两把密钥发给用户。
+
+开启接单或在接单中更换管理密钥时，外挂会用这把密钥读取当前管理员本人的余额流水。读取失败会保留原设置，仍可暂停接单。检查不改余额，写权限要通过测试站实际扣款和退款来确认。
 
 ### 先核价，再开放
 
@@ -259,7 +265,7 @@ docker build -t video-bridge:local .
 ./deploy/test-install.sh video-bridge:local --internal
 ```
 
-集成测试使用临时 PostgreSQL 和模拟接口。安装测试使用临时兼容表和原版二进制版本检测。浏览器默认覆盖取片异常，播放测试可运行 `cd web && npm run test:browser -- --mp4 /path/to/sample.mp4`。只读检查 Artship 公开价表可在根目录运行 `go test ./internal/artship -v -run TestPublicPricing -public-pricing`。
+集成测试使用临时 PostgreSQL 和模拟接口。安装测试会启动独立的原版 Sub2API、PostgreSQL 和 Redis，可在镜像名后加 `--sub2api=0.2.34` 指定原站版本。浏览器默认覆盖取片异常，播放测试可运行 `cd web && npm run test:browser -- --mp4 /path/to/sample.mp4`。只读检查 Artship 公开价表可在根目录运行 `go test ./internal/artship -v -run TestPublicPricing -public-pricing`。
 
 目前只维护 Artship。适配其他渠道时，参考 [Artship 实现](internal/artship)，实现 [Provider 接口](internal/contract/provider.go)，在 [main.go](main.go) 替换构造器并重新构建。[订单和钱包](internal/core) 与 [Sub2API 接口](internal/platform) 可复用。适配器与核心同进程运行，发布前请审查媒体地址、跳转和凭据转发，并更新页面中的供应商说明。
 

@@ -82,22 +82,40 @@ func (s Sub2API) Adjust(ctx context.Context, key string, uid int64, op, ref stri
 	return nil
 }
 
+type balancePage struct {
+	Pages int
+	Items []struct {
+		UsedBy              int64 `json:"used_by"`
+		Notes, Status, Type string
+		Value               decimal.Decimal
+	}
+}
+
+func (s Sub2API) history(ctx context.Context, key string, uid int64, page, size int) (balancePage, error) {
+	var data balancePage
+	path := fmt.Sprintf("/admin/users/%d/balance-history?type=admin_balance&page=%d&page_size=%d", uid, page, size)
+	err := s.do(ctx, path, "", key, "", nil, &data)
+	return data, err
+}
+
+// 只查当前管理员本人第一条调账记录。允许空列表，拒绝缺少分页字段的成功响应。
+// 读权限无法证明写权限，不能通过真实调账来试探。
+func (s Sub2API) CheckBalanceHistory(ctx context.Context, key string, uid int64) error {
+	data, err := s.history(ctx, key, uid, 1, 1)
+	if err != nil || data.Pages < 1 || data.Items == nil {
+		return unavailable
+	}
+	return nil
+}
+
 // 缺失流水不证明未执行。超出核对窗口、匹配不完整或原站不可用时交给站长核实。
 func (s Sub2API) Confirm(ctx context.Context, key string, uid int64, op, ref string, amt decimal.Decimal) bool {
 	if op == "subtract" {
 		amt = amt.Neg()
 	}
 	for page := 1; page <= 10; page++ {
-		var data struct {
-			Pages int
-			Items []struct {
-				UsedBy              int64 `json:"used_by"`
-				Notes, Status, Type string
-				Value               decimal.Decimal
-			}
-		}
-		path := fmt.Sprintf("/admin/users/%d/balance-history?type=admin_balance&page=%d&page_size=100", uid, page)
-		if s.do(ctx, path, "", key, "", nil, &data) != nil {
+		data, err := s.history(ctx, key, uid, page, 100)
+		if err != nil {
 			return false
 		}
 		for _, v := range data.Items {

@@ -21,7 +21,7 @@ usage() {
 独立域名部署时另加 --parent-origin https://原站域名。
 指定 --image 时只使用本地已有镜像，省略时从当前目录构建。
 --path-checked 表示站长已核实路径未被占用。--yes 跳过执行确认，不跳过其他检查。
---preview 只读检查目标，不构建、不创建数据库对象、不启动或停止服务。
+--preview 只读检查目标和原站能力，不构建、不创建数据库对象、不启动或停止服务。
 HELP
 }
 die() { echo "未执行或未完成：$*" >&2; exit 1; }
@@ -105,9 +105,14 @@ elif [[ -z "$prefix" ]]; then
     die '独立域名需指定 --parent-origin https://原站域名'
 fi
 port_ok "$port" && (( port >= 1024 )) || die '外挂端口需在 1024 到 65535 之间'
-# 只接受官方基线的运行时契约。如切到新版本，先运行兼容测试。
-version=$(docker exec "$app" /app/sub2api -version 2>&1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | sed -n '1p') || die '无法确认原站版本'
-[[ "$version" == 0.2.32 ]] || die "当前安装器只验证原站 v0.2.32，检测到 $version"
+# 版本仅作提示。二开镜像可能没有标准版本输出，是否能部署由下方的能力检查决定。
+version=$(docker exec "$app" /app/sub2api -version 2>&1 |
+    sed -nE 's/.*Sub2API v?([0-9]+\.[0-9]+\.[0-9]+[[:alnum:].+-]*).*/\1/p' | sed -n '1p') || version=
+version=${version:+v$version}
+version=${version:-未知}
+if [[ "$version" != v0.2.32 && "$action" != remove ]]; then
+    echo "提示：原站版本 $version 未做完整扣退验证，将按实际能力检查。请在测试站核对登录、扣款和退款。" >&2
+fi
 db_host=$(site_field DATABASE_HOST)
 db=$(site_field DATABASE_DBNAME)
 if [[ -z "$db" || -z "$db_host" ]]; then
@@ -153,15 +158,21 @@ sql() {
     docker exec -i "$pg" sh -ec 'exec psql -X -w -qAt -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" "$@"' sh \
         -d "$db" -v "runtime=$runtime" -v "migrator=$migrator" -v "marker=$marker" "$@"
 }
-valid=$(sql <<'SQL'
-SELECT rolsuper AND current_setting('server_version_num')::int >= 140000
-    AND (SELECT COUNT(*) = 5 FROM information_schema.columns WHERE table_schema='public' AND table_name='users'
-         AND ((column_name='id' AND data_type='bigint') OR (column_name IN ('status','role') AND data_type IN ('text','character varying'))
-              OR (column_name='deleted_at' AND data_type LIKE 'timestamp%') OR (column_name='balance' AND data_type='numeric')))
-FROM pg_roles WHERE rolname=current_user;
-SQL
-) || die '无法通过容器本地管理员访问原站数据库'
-[[ "$valid" == t ]] || die '需 PostgreSQL 14+、容器本地管理员权限及兼容的原站 users 表'
+valid=$(sql -c "SELECT rolsuper AND current_setting('server_version_num')::int >= 140000 FROM pg_roles WHERE rolname=current_user") ||
+    die '无法通过容器本地管理员访问原站数据库'
+[[ "$valid" == t ]] || die '需 PostgreSQL 14+ 和容器本地数据库超级用户权限'
+
+# 卸载只依赖原有安装归属、权限、排空和备份，不要求原站仍有接单能力。
+if [[ "$action" != remove ]]; then
+    missing=$(sql < deploy/compatibility.sql) || die '无法核实原站数据库结构'
+    [[ -z "$missing" ]] || die "原站缺少必要能力或数据库迁移未完成：$missing"
+    # 只从原站容器内请求公开设置，不发送凭据，也不输出站点配置。
+    command -v jq >/dev/null 2>&1 || die '请在宿主机安装 jq 以检查原站菜单配置'
+    docker exec "$app" curl -q -fsS --noproxy '*' --max-time 8 "http://127.0.0.1:$api_port/api/v1/settings/public" |
+        jq -se 'length == 1 and (.[0] | .code == 0 and (.data.custom_menu_items | type == "array"))' >/dev/null 2>&1 ||
+        die '无法确认自定义菜单支持。请检查原站容器内的 curl、服务端口和 /api/v1/settings/public 的 custom_menu_items'
+    echo '原站基础能力检查通过。首次接单前请验证专用管理密钥的余额读写权限和实际扣退。'
+fi
 schema_marker=$(sql -c "SELECT coalesce(obj_description(oid,'pg_namespace'),'-') FROM pg_namespace WHERE nspname='video_bridge'")
 if [[ -n "$schema_marker" ]]; then
     [[ "$existing" == 1 && "$schema_marker" == "$marker" ]] || die '存在其他 video_bridge Schema，拒绝复用'
@@ -178,7 +189,7 @@ health() {
     running "$container" && curl -fsS --noproxy '*' --max-time 3 "http://127.0.0.1:$port$prefix/healthz" >/dev/null 2>&1
 }
 details() {
-    printf '原站 %s v%s，网络 %s，数据库 %s/%s\n' "$app" "$version" "$net" "$pg" "$db"
+    printf '原站 %s %s，网络 %s，数据库 %s/%s\n' "$app" "$version" "$net" "$pg" "$db"
     if [[ -n "$egress" ]]; then echo "出站网络 $egress"; fi
     printf '独立角色 %s、%s，Schema video_bridge，视图 site_users\n' "$runtime" "$migrator"
     printf '外挂容器 %s，监听 127.0.0.1:%s，地址 %s\n' "$container" "$port" "$url"
