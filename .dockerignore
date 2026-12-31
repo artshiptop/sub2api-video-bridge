@@ -1,0 +1,8 @@
+.git
+.delivery
+docs
+config/bridge-state/
+config/
+web/node_modules/
+web/dist/
+bin/

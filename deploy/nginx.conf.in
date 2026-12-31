@@ -1,0 +1,21 @@
+# 放入站点 HTTPS server 块，独立域名部署时使用独立的 server。
+# 代理地址后没有斜杠。保留原始路径，避免重写 /video/ 前缀。
+location ^~ @PREFIX@/ {
+    # 菜单入口可能附带登录信息，禁止记录请求地址。同步检查 CDN、网关和 APM。
+    access_log off;
+    error_log /dev/null emerg;
+    add_header Referrer-Policy no-referrer always;
+    proxy_pass http://127.0.0.1:@PORT@;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Connection "";
+    proxy_set_header Referer "";
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_redirect off;
+    proxy_read_timeout 180s;
+    client_max_body_size 2m;
+}

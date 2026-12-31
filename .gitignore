@@ -1,0 +1,13 @@
+docs/delivery/
+docs/planning-with-files/
+.delivery/
+config/*.json
+!config/*.example.json
+node_modules/
+web/dist/
+bin/
+*.log
+.DS_Store
+config/bridge-state/
+config/.vb.*/
+config/.bridge-install-lock/
